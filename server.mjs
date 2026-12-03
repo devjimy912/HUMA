@@ -1,9 +1,9 @@
 import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { resolve } from 'node:path';
 import { persona } from './Character/persona_v1.mjs';
 import { createHuma } from './src/huma.mjs';
 import { createProviders, UpstreamError } from './src/providers.mjs';
+import { createServerControl, createServerLog, runtimeSettings } from './src/runtime.mjs';
 import { openStore } from './src/store.mjs';
 
 const staticFiles = new Map([
@@ -45,15 +45,25 @@ function json(response, status, data) {
   response.end(JSON.stringify(data));
 }
 
-export async function startServer({
-  dbPath = process.env.HUMA_DB || resolve(import.meta.dirname, 'data', 'huma.sqlite'),
-  port = Number(process.env.HUMA_PORT || 8765),
-  providers = createProviders(),
-} = {}) {
+export async function startServer(options = {}) {
+  const settings = runtimeSettings();
+  const { dbPath = settings.dbPath, port = settings.port, providers = createProviders() } = options;
   const store = openStore(dbPath);
   const huma = createHuma(store, providers);
+  const log = createServerLog(dbPath);
+  const startedAt = new Date().toISOString();
+  let control;
+  let stopping = false;
+  let activeRequests = 0;
 
-  async function route(request, response) {
+  function requestShutdown() {
+    if (stopping) return;
+    stopping = true;
+    log('stopping', { port: server.address().port, pid: process.pid });
+    if (activeRequests === 0) server.close();
+  }
+
+  async function route(request, response, activity) {
     const host = request.headers.host;
     const { port } = server.address();
     response.setHeader('Cache-Control', 'no-store');
@@ -65,6 +75,18 @@ export async function startServer({
 
     const url = new URL(request.url, `http://${host}`);
     const path = url.pathname;
+    activity.api = path.startsWith('/api/') && path !== '/api/health';
+    if (request.method === 'GET' && path === '/api/health') {
+      return json(response, 200, { app: 'HUMA', pid: process.pid, startedAt, stopping, controlId: control?.id });
+    }
+    if (request.method === 'POST' && path === '/api/control/stop') {
+      if (!control?.accepts(request.headers['x-huma-control-token'])) {
+        throw new RequestError(403, '이 서버의 종료 권한을 확인할 수 없어요.');
+      }
+      requestShutdown();
+      return json(response, 202, { stopping: true });
+    }
+    if (stopping) throw new RequestError(503, '진행 중인 요청을 마치고 휴마를 종료하고 있어요.');
     if (request.method === 'GET' && staticFiles.has(path)) {
       const [file, contentType] = staticFiles.get(path);
       response.writeHead(200, {
@@ -82,6 +104,7 @@ export async function startServer({
       });
     }
     if (request.method === 'POST' && path === '/api/conversations') {
+      activity.event = 'conversation';
       await readJson(request);
       return json(response, 201, { conversation: store.newConversation() });
     }
@@ -101,6 +124,7 @@ export async function startServer({
       return json(response, 200, { conversation, turns, hasMore });
     }
     if (request.method === 'POST' && match[2]) {
+      activity.event = 'turn';
       const { text, mode, requestId, web } = await readJson(request);
       if (typeof text !== 'string' || !text.trim() || text.trim().length > 6_000) {
         throw new RequestError(400, '메시지를 1자 이상, 6,000자 이하로 입력해 주세요.');
@@ -108,7 +132,9 @@ export async function startServer({
       if (!['text', 'voice'].includes(mode) || typeof requestId !== 'string' || !/^[\w-]{1,80}$/.test(requestId)) {
         throw new RequestError(400, '메시지를 보낸 방식을 확인할 수 없어요.');
       }
+      activity.mode = mode;
       const turn = await huma.respond({ conversationId, requestId, mode, userText: text.trim(), forceWeb: web === true });
+      activity.web = turn.web_status;
       return json(response, 200, {
         turn, conversation: store.conversation(conversationId),
         profile: store.profile().map(({ label, value }) => ({ label, value })),
@@ -118,12 +144,23 @@ export async function startServer({
   }
 
   const server = createServer((request, response) => {
-    route(request, response).catch(error => {
+    activeRequests++;
+    const activity = {};
+    const started = performance.now();
+    response.on('finish', () => {
+      const status = response.statusCode;
+      const event = activity.event ?? (activity.api && status >= 400 ? 'request_error' : null);
+      if (event) log(event, { status, mode: activity.mode, web: activity.web, ms: Math.round(performance.now() - started) });
+    });
+    route(request, response, activity).catch(error => {
       if (response.headersSent) return response.destroy();
       if (error instanceof RequestError) return json(response, error.status, { error: error.message });
       if (error instanceof UpstreamError) return json(response, 502, { error: error.message });
       console.error('HUMA request failed:', error.name, error.code ?? '');
       return json(response, 500, { error: '대화를 처리하는 중 문제가 생겼어요. 다시 시도해 주세요.' });
+    }).finally(() => {
+      activeRequests--;
+      if (stopping && activeRequests === 0 && server.listening) server.close();
     });
   });
   server.on('close', () => store.close());
@@ -132,8 +169,23 @@ export async function startServer({
     server.listen(port, '127.0.0.1', resolve);
   }).catch(error => {
     store.close();
+    log('start_failed', { port, code: error.code });
     throw error;
   });
+  const serverPort = server.address().port;
+  try {
+    control = createServerControl(dbPath, serverPort);
+  } catch (error) {
+    log('control_failed', { code: error.code });
+  }
+  log('started', { port: serverPort, pid: process.pid });
+  server.once('close', () => {
+    try { control?.close(); } catch (error) { console.error('HUMA control cleanup failed:', error.code ?? error.name); }
+    log('stopped', { port: serverPort, pid: process.pid });
+  });
+  if (import.meta.main) {
+    for (const signal of ['SIGINT', 'SIGTERM']) process.once(signal, requestShutdown);
+  }
   return server;
 }
 
