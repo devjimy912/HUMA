@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>휴마 · HUMA</title>
+  <link rel="stylesheet" href="/app.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <aside class="sidebar" id="sidebar" aria-label="대화 목록">
+    <div class="brand"><span class="mark" aria-hidden="true">H</span><strong id="name">휴마</strong></div>
+    <button type="button" id="new-chat" class="new-chat" disabled><span aria-hidden="true">＋</span> 새 대화</button>
+    <nav id="conversations" aria-label="이전 대화"></nav>
+    <details class="memory">
+      <summary>기억한 정보</summary>
+      <dl id="profile"></dl>
+    </details>
+  </aside>
+
+  <main>
+    <header class="topbar">
+      <button type="button" class="history-toggle" id="history-toggle" aria-controls="sidebar" aria-expanded="false">대화 목록</button>
+      <h1 id="title">새 대화</h1>
+      <button type="button" id="voice-toggle" aria-pressed="false" disabled>음성 대화</button>
+    </header>
+
+    <section class="scrollback" id="scrollback" aria-label="현재 대화">
+      <div class="stream">
+        <button type="button" id="older" hidden>이전 메시지 보기</button>
+        <div class="welcome" id="welcome" hidden>
+          <span class="mark welcome-mark" aria-hidden="true">H</span>
+          <h2 id="greeting"></h2>
+        </div>
+        <div class="messages" id="messages" role="log" aria-label="메시지"></div>
+      </div>
+    </section>
+
+    <footer class="compose-area">
+      <div class="activity">
+        <p role="status" id="status"></p>
+        <p role="alert" id="notice" hidden></p>
+      </div>
+      <form id="compose">
+        <label class="sr-only" for="prompt">휴마에게 보낼 메시지</label>
+        <textarea id="prompt" rows="2" maxlength="6000" placeholder="휴마에게 이야기해 보세요" required disabled></textarea>
+        <div class="compose-actions">
+          <label class="search"><input type="checkbox" id="web" disabled> 웹에서 확인</label>
+          <button class="send" type="submit" id="send" disabled>보내기</button>
+        </div>
+      </form>
+    </footer>
+  </main>
+</body>
+</html>
